@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -92,7 +91,7 @@ func TestShutdownRequestEndsStartup(t *testing.T) {
 	var starts, stops atomic.Int32
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := New("x", WithSignals(syscall.SIGUSR2))
+	a := New("x")
 	a.Use(countingComponent{name: "first", starts: &starts, stops: &stops})
 	a.Use(countingComponent{name: "second", onStart: cancel, starts: &starts, stops: &stops})
 	for _, name := range []string{"third", "fourth"} {
@@ -113,7 +112,7 @@ func TestShutdownRequestEndsStartup(t *testing.T) {
 func TestShutdownRequestSkipsStartHooks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var second, stopHook, starts, stops atomic.Int32
-	a := New("x", WithSignals(syscall.SIGUSR2))
+	a := New("x")
 	a.OnStart(func(context.Context) error { cancel(); return nil })
 	a.OnStart(func(context.Context) error { second.Add(1); return nil })
 	a.OnStop(func(context.Context) error { stopHook.Add(1); return nil })
@@ -133,7 +132,7 @@ func TestWorkerErrorSurvivesConcurrentShutdown(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		ctx, cancel := context.WithCancel(context.Background())
 		trigger := make(chan struct{})
-		a := New("x", WithSignals(syscall.SIGUSR2), WithLogger(silent{}))
+		a := New("x", WithLogger(silent{}))
 		a.Use(Worker("w", func(context.Context) error {
 			<-trigger
 			return boom // not caused by the shutdown
@@ -155,3 +154,49 @@ type silent struct{}
 
 func (silent) Info(string, ...any)  {}
 func (silent) Error(string, ...any) {}
+
+// A failed start does not hide the fatal error another component reported
+// before it: both reach the caller.
+func TestStartFailureKeepsEarlierFatalError(t *testing.T) {
+	workerErr, bindErr := errors.New("worker failed"), errors.New("bind failed")
+	begun, reported := make(chan struct{}), make(chan struct{})
+	a := New("x", WithLogger(silent{}))
+	a.Use(Worker("w", func(context.Context) error {
+		<-begun // fail while the next component is starting
+		defer close(reported)
+		return workerErr
+	}))
+	a.Use(failingStart{begun: begun, wait: reported, err: bindErr})
+	err := a.Run(context.Background())
+	if !errors.Is(err, bindErr) || !errors.Is(err, workerErr) {
+		t.Fatalf("Run = %v, want both errors", err)
+	}
+}
+
+// The same holds when a start hook is what fails.
+func TestHookFailureKeepsFatalError(t *testing.T) {
+	early, hookErr := errors.New("reported early"), errors.New("hook failed")
+	a := New("x", WithLogger(silent{}))
+	a.OnStart(func(ctx context.Context) error { Fatal(ctx, early); return nil })
+	a.OnStart(func(context.Context) error { return hookErr })
+	err := a.Run(context.Background())
+	if !errors.Is(err, hookErr) || !errors.Is(err, early) {
+		t.Fatalf("Run = %v, want both errors", err)
+	}
+}
+
+type failingStart struct {
+	begun, wait chan struct{}
+	err         error
+}
+
+func (failingStart) Name() string { return "failing" }
+func (f failingStart) Start(context.Context) error {
+	close(f.begun)
+	<-f.wait
+	// The worker has returned; give its error the moment it needs to be
+	// handed over before this start fails.
+	time.Sleep(20 * time.Millisecond)
+	return f.err
+}
+func (failingStart) Stop(context.Context) error { return nil }

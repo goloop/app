@@ -201,7 +201,7 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		if err := h(runCtx); err != nil {
 			cancel() // let any resources tied to runCtx unwind before shutdown
-			return errors.Join(fmt.Errorf("%s: start hook: %w", a.name, err), a.shutdown(nil))
+			return errors.Join(fmt.Errorf("%s: start hook: %w", a.name, err), a.shutdown(nil), drain(fatal))
 		}
 	}
 
@@ -225,6 +225,7 @@ func (a *App) Run(ctx context.Context) error {
 			return errors.Join(
 				fmt.Errorf("%s: start %s: %w", a.name, c.Name(), err),
 				a.shutdown(started),
+				drain(fatal),
 			)
 		}
 		a.setState(c.Name(), StateRunning, nil)
@@ -236,7 +237,7 @@ func (a *App) Run(ctx context.Context) error {
 		case err := <-fatal:
 			cancel()
 			a.log.Error("fatal component error during startup", "app", a.name, "error", err)
-			return errors.Join(err, a.shutdown(started))
+			return errors.Join(err, a.shutdown(started), drain(fatal))
 		default:
 		}
 	}

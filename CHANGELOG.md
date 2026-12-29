@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-12-29
+
+- A start that fails no longer hides a fatal error another component reported before it. `Run` returns both, whether the failure came from a start hook, from `Start` or from an earlier fatal error.
+- The tests build on Windows again.
+
 ## [1.0.2] - 2026-12-29
 
 - A shutdown signal or parent cancellation that arrives during startup now ends it: the remaining start hooks and components are not started, and the ones already running are stopped. They used to be started with a cancelled context and stopped right after.
