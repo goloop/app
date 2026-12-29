@@ -88,6 +88,11 @@ err := a.Run(ctx)
    shutdown. `HTTPServer` forces connections closed if graceful `Shutdown`
    exceeds the deadline.
 
+A signal or parent cancellation that arrives while components are still
+starting ends startup at that point: nothing more is started and what is
+already running is stopped. A fatal error reported in the same instant as a
+shutdown request is still part of the returned error.
+
 A clean, signal-triggered shutdown returns `nil`. A **second** signal during
 shutdown forces an immediate process exit (code 130), so a slow graceful stop
 never traps an impatient operator.

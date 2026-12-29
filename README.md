@@ -98,6 +98,6 @@ into a check and mounts its own handlers, so `app` stays decoupled.
 
 MIT - see [LICENSE](LICENSE).
 
-## Release v1.0.0
+## Release v1.0.2
 
-Publish the existing lifecycle API as version 1.0.0. The v1 release keeps the existing import path and public API. Future incompatible changes require a new major version.
+A shutdown request during startup stops startup, and a component error that coincides with shutdown is always reported.

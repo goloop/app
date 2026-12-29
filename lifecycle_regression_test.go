@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -63,3 +65,93 @@ func TestWorkerReportsDrainError(t *testing.T) {
 		t.Fatalf("Stop returned %v, want %v", err, want)
 	}
 }
+
+type countingComponent struct {
+	name    string
+	onStart func()
+	starts  *atomic.Int32
+	stops   *atomic.Int32
+}
+
+func (c countingComponent) Name() string { return c.name }
+func (c countingComponent) Start(context.Context) error {
+	c.starts.Add(1)
+	if c.onStart != nil {
+		c.onStart()
+	}
+	return nil
+}
+func (c countingComponent) Stop(context.Context) error {
+	c.stops.Add(1)
+	return nil
+}
+
+// A shutdown request that arrives during startup must end startup: nothing
+// more is started, and what did start is stopped.
+func TestShutdownRequestEndsStartup(t *testing.T) {
+	var starts, stops atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := New("x", WithSignals(syscall.SIGUSR2))
+	a.Use(countingComponent{name: "first", starts: &starts, stops: &stops})
+	a.Use(countingComponent{name: "second", onStart: cancel, starts: &starts, stops: &stops})
+	for _, name := range []string{"third", "fourth"} {
+		a.Use(countingComponent{name: name, starts: &starts, stops: &stops})
+	}
+	if err := a.Run(ctx); err != nil {
+		t.Fatalf("Run = %v, want a clean shutdown", err)
+	}
+	if starts.Load() != 2 || stops.Load() != 2 {
+		t.Fatalf("%d started and %d stopped, want 2 and 2", starts.Load(), stops.Load())
+	}
+	states := a.Status().Components
+	if states[0].State != StateStopped || states[2].State == StateRunning || states[2].State == StateStopped {
+		t.Fatalf("states: %+v", states)
+	}
+}
+
+func TestShutdownRequestSkipsStartHooks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var second, stopHook, starts, stops atomic.Int32
+	a := New("x", WithSignals(syscall.SIGUSR2))
+	a.OnStart(func(context.Context) error { cancel(); return nil })
+	a.OnStart(func(context.Context) error { second.Add(1); return nil })
+	a.OnStop(func(context.Context) error { stopHook.Add(1); return nil })
+	a.Use(countingComponent{name: "c", starts: &starts, stops: &stops})
+	if err := a.Run(ctx); err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+	if second.Load() != 0 || starts.Load() != 0 || stopHook.Load() != 1 {
+		t.Fatalf("second hook ran %d times, components started %d, stop hooks ran %d", second.Load(), starts.Load(), stopHook.Load())
+	}
+}
+
+// A worker that fails in the instant shutdown begins for another reason must
+// not have its error lost: Run reports it whichever of the two it saw first.
+func TestWorkerErrorSurvivesConcurrentShutdown(t *testing.T) {
+	boom := errors.New("boom")
+	for i := 0; i < 300; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		trigger := make(chan struct{})
+		a := New("x", WithSignals(syscall.SIGUSR2), WithLogger(silent{}))
+		a.Use(Worker("w", func(context.Context) error {
+			<-trigger
+			return boom // not caused by the shutdown
+		}))
+		done := make(chan error, 1)
+		go func() { done <- a.Run(ctx) }()
+		for a.Status().Components[0].State != StateRunning {
+			time.Sleep(10 * time.Microsecond)
+		}
+		go cancel()
+		close(trigger)
+		if err := <-done; !errors.Is(err, boom) {
+			t.Fatalf("run %d: Run = %v, want the worker error", i, err)
+		}
+	}
+}
+
+type silent struct{}
+
+func (silent) Info(string, ...any)  {}
+func (silent) Error(string, ...any) {}

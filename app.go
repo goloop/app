@@ -196,6 +196,9 @@ func (a *App) Run(ctx context.Context) error {
 	// runs every registered stop hook in reverse, so a hook can clean up after
 	// a sibling's failure.
 	for _, h := range a.onStart {
+		if base.Err() != nil {
+			return a.interrupted(ctx, nil, fatal)
+		}
 		if err := h(runCtx); err != nil {
 			cancel() // let any resources tied to runCtx unwind before shutdown
 			return errors.Join(fmt.Errorf("%s: start hook: %w", a.name, err), a.shutdown(nil))
@@ -206,6 +209,13 @@ func (a *App) Run(ctx context.Context) error {
 	// components already started, in reverse.
 	started := make([]Component, 0, len(a.components))
 	for _, c := range a.components {
+		// A shutdown request that arrives during startup ends it here. The
+		// remaining components would be started with a cancelled context
+		// only to be stopped at once, spending the time the process was
+		// given to exit on work nobody will use.
+		if base.Err() != nil {
+			return a.interrupted(ctx, started, fatal)
+		}
 		a.setState(c.Name(), StateStarting, nil)
 		a.log.Info("starting component", "app", a.name, "component", c.Name())
 		if err := c.Start(runCtx); err != nil {
@@ -247,7 +257,33 @@ func (a *App) Run(ctx context.Context) error {
 		cancel()
 	}
 
-	return errors.Join(cause, a.shutdown(started))
+	return errors.Join(cause, a.shutdown(started), drain(fatal))
+}
+
+// interrupted ends a run whose shutdown was requested before startup finished.
+func (a *App) interrupted(parent context.Context, started []Component, fatal chan error) error {
+	if parent.Err() != nil {
+		a.log.Info("parent context canceled during startup, shutting down", "app", a.name)
+	} else {
+		a.log.Info("shutdown signal received during startup", "app", a.name)
+	}
+	return errors.Join(a.shutdown(started), drain(fatal))
+}
+
+// drain collects the fatal errors nobody has read. A component can report one
+// in the instant shutdown begins for another reason; Run has then already
+// stopped listening, and without this the error would be lost and Run would
+// report a clean exit.
+func drain(fatal chan error) error {
+	var errs []error
+	for {
+		select {
+		case err := <-fatal:
+			errs = append(errs, err)
+		default:
+			return errors.Join(errs...)
+		}
+	}
 }
 
 // shutdown stops the started components in reverse order, then runs the stop
