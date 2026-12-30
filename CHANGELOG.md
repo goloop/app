@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-31
+
+- One shutdown signal no longer forces the exit when the caller passes its own `signal.NotifyContext` to `Run`. The same signal cancelled the parent context first, was then read as a repeated one and ended the process with code 130 before the components had stopped. The force-quit action now runs on the second signal received, whatever cancelled the run. If shutdown began without a signal, the first signal no longer forces the exit either; send it twice.
+
 ## [1.0.3] - 2026-12-29
 
 - A start that fails no longer hides a fatal error another component reported before it. `Run` returns both, whether the failure came from a start hook, from `Start` or from an earlier fatal error.

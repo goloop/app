@@ -186,7 +186,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	base, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stopSignals := a.watchSignals(base, cancel)
+	stopSignals := a.watchSignals(cancel)
 	defer stopSignals()
 
 	fatal := make(chan error, len(a.components)+1)
@@ -355,19 +355,22 @@ func stopBounded(ctx context.Context, stop func(context.Context) error) error {
 	}
 }
 
-// watchSignals cancels the run on the first signal. A signal during
-// shutdown invokes the force-quit hook even if startup is still blocked.
-func (a *App) watchSignals(ctx context.Context, cancel context.CancelFunc) func() {
+// watchSignals cancels the run on the first signal. The second one invokes
+// the force-quit hook even if startup is still blocked. Signals are counted
+// here rather than judged by the state of ctx: a caller that passes its own
+// signal.NotifyContext has the same first signal cancel ctx as well, possibly
+// before it is read from ch.
+func (a *App) watchSignals(cancel context.CancelFunc) func() {
 	ch := make(chan os.Signal, 2)
 	signal.Notify(ch, a.signals...)
 	done := make(chan struct{})
 	go func() {
-		for {
+		for first := true; ; first = false {
 			select {
 			case <-done:
 				return
 			case <-ch:
-				if ctx.Err() != nil {
+				if !first {
 					a.forceQuit()
 					return
 				}
